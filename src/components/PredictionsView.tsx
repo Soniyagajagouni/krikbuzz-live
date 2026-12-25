@@ -35,26 +35,46 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadPredictions = useCallback(async () => {
-    if (!token) return;
-    setLoading(true);
-    try {
-      const data = await api.getPredictions('demo', token);
-      setPredictions(data.predictions);
-      setNextOpenOver(data.next_open_over);
-      setCurrentInnings(data.current_innings);
-      setBallsRemaining(data.balls_remaining_in_over);
-      setCycleNumber(data.cycle_number);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load predictions.');
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
+  const matchId = match?.id ?? 'demo';
+
+  const loadPredictions = useCallback(
+    async (preserveError = false) => {
+      if (!token) {
+        setPredictions([]);
+        setNextOpenOver(null);
+        setError(null);
+        setNotice(null);
+        return;
+      }
+      setLoading(true);
+      try {
+        const data = await api.getPredictions(matchId, token);
+        setPredictions(data.predictions);
+        setNextOpenOver(data.next_open_over);
+        setCurrentInnings(data.current_innings);
+        setBallsRemaining(data.balls_remaining_in_over);
+        setCycleNumber(data.cycle_number);
+        if (!preserveError) {
+          setError(null);
+        }
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Unable to load predictions.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [token, matchId]
+  );
 
   useEffect(() => {
     loadPredictions();
-  }, [loadPredictions, refreshSignal, match?.legal_balls, match?.current_innings, match?.cycle_number]);
+  }, [loadPredictions, refreshSignal, match?.legal_balls, match?.current_innings, match?.cycle_number, match?.status]);
+
+  // Clear stale feedback messages when the active prediction window rolls over
+  useEffect(() => {
+    setError(null);
+    setNotice(null);
+  }, [cycleNumber, currentInnings, nextOpenOver]);
 
   const existingForOpenOver = nextOpenOver
     ? predictions.find(
@@ -67,20 +87,24 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !nextOpenOver) return;
+    if (!token || !nextOpenOver || submitting) return;
     setError(null);
     setNotice(null);
     setSubmitting(true);
     try {
-      await api.submitPrediction('demo', token, {
+      await api.submitPrediction(matchId, token, {
         innings: currentInnings,
         over: nextOpenOver,
         bucket: selectedBucket,
       });
-      setNotice(`Prediction locked: ${selectedBucket} runs for Innings ${currentInnings}, Over ${nextOpenOver}.`);
       await loadPredictions();
+      setNotice(`Prediction locked: ${selectedBucket} runs for Innings ${currentInnings}, Over ${nextOpenOver}.`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not submit prediction.');
+      // Sync latest open over / lock state while keeping the rejection error visible
+      if (err instanceof ApiError && err.status === 409) {
+        await loadPredictions(true);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -125,12 +149,32 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
           <div className="flex items-center gap-2 text-xs text-[#CBD5E1]">
             <Clock className="h-4 w-4 text-[#00E676]" aria-hidden="true" />
             <span className="font-mono-tabular">
-              {match?.status === 'live'
-                ? `Locks in ${ballsRemaining} legal ball${ballsRemaining === 1 ? '' : 's'}`
-                : 'Waiting for next cycle'}
+              {match?.status === 'live' && nextOpenOver !== null
+                ? `Over ${nextOpenOver} locks in ${ballsRemaining} legal ball${ballsRemaining === 1 ? '' : 's'}`
+                : match?.status === 'completed'
+                ? 'Match completed — waiting for next cycle'
+                : 'No upcoming over open'}
             </span>
           </div>
         </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-sm text-red-200"
+          >
+            {error}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="mt-4 rounded-lg border border-[#00E676]/40 bg-[#00E676]/10 px-4 py-2.5 text-sm text-[#A7F3D0]"
+          >
+            {notice}
+          </div>
+        )}
 
         {nextOpenOver === null || match?.status !== 'live' ? (
           <div className="py-8 text-center text-sm text-[#94A3B8]">
@@ -186,24 +230,6 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
                 );
               })}
             </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-sm text-red-200"
-              >
-                {error}
-              </div>
-            )}
-
-            {notice && (
-              <div
-                role="status"
-                className="rounded-lg border border-[#00E676]/40 bg-[#00E676]/10 px-4 py-2.5 text-sm text-[#A7F3D0]"
-              >
-                {notice}
-              </div>
-            )}
 
             <button
               type="submit"

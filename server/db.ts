@@ -147,6 +147,7 @@ function migrate(db: DatabaseSync) {
 
     CREATE INDEX IF NOT EXISTS idx_predictions_match_lookup ON predictions (match_id, cycle_number, innings, over_number, status);
     CREATE INDEX IF NOT EXISTS idx_predictions_user ON predictions (user_id, match_id);
+    CREATE INDEX IF NOT EXISTS idx_predictions_leaderboard ON predictions (match_id, status, user_id);
 
     CREATE TABLE IF NOT EXISTS chat_messages (
       id TEXT PRIMARY KEY,

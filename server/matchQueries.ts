@@ -369,25 +369,60 @@ export function getMatchDetail(matchId: string) {
   };
 }
 
-export function getLeaderboard(matchId: string) {
+function assignCompetitionRanks<
+  T extends { total_points: number; exact_predictions: number; correct_predictions: number }
+>(rows: T[]): number[] {
+  const ranks: number[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (
+      i > 0 &&
+      rows[i].total_points === rows[i - 1].total_points &&
+      rows[i].exact_predictions === rows[i - 1].exact_predictions &&
+      rows[i].correct_predictions === rows[i - 1].correct_predictions
+    ) {
+      ranks.push(ranks[i - 1]);
+    } else {
+      ranks.push(i + 1);
+    }
+  }
+  return ranks;
+}
+
+export function getLeaderboard(matchId: string, limit = 100) {
+  const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(1, Math.floor(limit)), 500) : 100;
   const db = getDb();
-  // Aggregate across all scored predictions for this match
+  // Aggregate strictly across persisted, scored predictions for this match.
+  // Never expose email, password_hash, or other private user fields.
   const rows = db
     .prepare(
       `SELECT
          u.id AS user_id,
          u.name AS name,
-         COALESCE(SUM(CASE WHEN p.status = 'scored' THEN p.points ELSE 0 END), 0) AS total_points,
-         COALESCE(SUM(CASE WHEN p.status = 'scored' AND p.points = 10 THEN 1 ELSE 0 END), 0) AS exact_predictions,
-         COALESCE(SUM(CASE WHEN p.status = 'scored' AND p.points > 0 THEN 1 ELSE 0 END), 0) AS correct_predictions,
-         COUNT(p.id) AS total_predictions,
-         COALESCE(SUM(CASE WHEN p.status = 'scored' THEN 1 ELSE 0 END), 0) AS scored_predictions
+         COALESCE(SUM(p.points), 0) AS total_points,
+         COALESCE(SUM(CASE WHEN p.points = 10 THEN 1 ELSE 0 END), 0) AS exact_predictions,
+         COALESCE(SUM(CASE WHEN p.points > 0 THEN 1 ELSE 0 END), 0) AS correct_predictions,
+         COUNT(p.id) AS scored_predictions,
+         (
+           SELECT COUNT(*)
+           FROM predictions p_all
+           WHERE p_all.user_id = u.id AND p_all.match_id = ?
+         ) AS total_predictions
        FROM users u
-       INNER JOIN predictions p ON p.user_id = u.id AND p.match_id = ?
+       INNER JOIN predictions p
+         ON p.user_id = u.id
+        AND p.match_id = ?
+        AND p.status = 'scored'
        GROUP BY u.id, u.name
-       ORDER BY total_points DESC, exact_predictions DESC, correct_predictions DESC, u.name ASC`
+       ORDER BY
+         total_points DESC,
+         exact_predictions DESC,
+         correct_predictions DESC,
+         scored_predictions DESC,
+         u.name ASC,
+         u.id ASC
+       LIMIT ?`
     )
-    .all(matchId) as Array<{
+    .all(matchId, matchId, safeLimit) as Array<{
     user_id: string;
     name: string;
     total_points: number;
@@ -397,7 +432,12 @@ export function getLeaderboard(matchId: string) {
     scored_predictions: number;
   }>;
 
-  // Compute previous ranking excluding the most recently scored over to show real rank delta
+  if (rows.length === 0) {
+    return [];
+  }
+
+  // Compute previous ranking excluding the most recently scored over using the
+  // exact same competition-rank tie logic so rank_change deltas stay consistent.
   const latestScored = db
     .prepare(
       `SELECT cycle_number, innings, over_number
@@ -416,27 +456,51 @@ export function getLeaderboard(matchId: string) {
       .prepare(
         `SELECT
            u.id AS user_id,
-           COALESCE(SUM(p.points), 0) AS prev_points,
-           COALESCE(SUM(CASE WHEN p.points = 10 THEN 1 ELSE 0 END), 0) AS prev_exact
+           COALESCE(SUM(p.points), 0) AS total_points,
+           COALESCE(SUM(CASE WHEN p.points = 10 THEN 1 ELSE 0 END), 0) AS exact_predictions,
+           COALESCE(SUM(CASE WHEN p.points > 0 THEN 1 ELSE 0 END), 0) AS correct_predictions,
+           COUNT(p.id) AS scored_predictions
          FROM users u
-         INNER JOIN predictions p ON p.user_id = u.id AND p.match_id = ? AND p.status = 'scored'
+         INNER JOIN predictions p
+           ON p.user_id = u.id
+          AND p.match_id = ?
+          AND p.status = 'scored'
          WHERE NOT (p.cycle_number = ? AND p.innings = ? AND p.over_number = ?)
-         GROUP BY u.id
-         ORDER BY prev_points DESC, prev_exact DESC, u.name ASC`
+         GROUP BY u.id, u.name
+         ORDER BY
+           total_points DESC,
+           exact_predictions DESC,
+           correct_predictions DESC,
+           scored_predictions DESC,
+           u.name ASC,
+           u.id ASC`
       )
       .all(matchId, latestScored.cycle_number, latestScored.innings, latestScored.over_number) as Array<{
       user_id: string;
-      prev_points: number;
-      prev_exact: number;
+      total_points: number;
+      exact_predictions: number;
+      correct_predictions: number;
+      scored_predictions: number;
     }>;
 
+    const prevRanks = assignCompetitionRanks(prevRows);
     prevRows.forEach((r, idx) => {
-      prevRankMap.set(r.user_id, idx + 1);
+      prevRankMap.set(r.user_id, prevRanks[idx]);
     });
   }
 
-  return rows.map((row, index) => {
-    const rank = index + 1;
+  const normalizedRows = rows.map((row) => ({
+    ...row,
+    total_points: Number(row.total_points),
+    exact_predictions: Number(row.exact_predictions),
+    correct_predictions: Number(row.correct_predictions),
+    scored_predictions: Number(row.scored_predictions),
+    total_predictions: Number(row.total_predictions),
+  }));
+  const currentRanks = assignCompetitionRanks(normalizedRows);
+
+  return normalizedRows.map((row, index) => {
+    const rank = currentRanks[index];
     const prevRank = prevRankMap.get(row.user_id) ?? null;
     const rankChange = prevRank === null ? 0 : prevRank - rank;
     return {
@@ -445,11 +509,11 @@ export function getLeaderboard(matchId: string) {
       rank_change: rankChange,
       user_id: row.user_id,
       name: row.name,
-      total_points: Number(row.total_points),
-      exact_predictions: Number(row.exact_predictions),
-      correct_predictions: Number(row.correct_predictions),
-      scored_predictions: Number(row.scored_predictions),
-      total_predictions: Number(row.total_predictions),
+      total_points: row.total_points,
+      exact_predictions: row.exact_predictions,
+      correct_predictions: row.correct_predictions,
+      scored_predictions: row.scored_predictions,
+      total_predictions: row.total_predictions,
     };
   });
 }

@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx tests/api.test.ts && tsx tests/cloudwatch.test.ts",
+    "test": "tsx tests/api.test.ts && tsx tests/cloudwatch.test.ts && tsx tests/m4.test.ts",
     "loadtest": "tsx tests/ws-load-test.ts"
   },
   "dependencies": {

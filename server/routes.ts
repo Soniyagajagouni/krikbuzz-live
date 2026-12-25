@@ -17,6 +17,12 @@ import {
 import { getConnectedClientCount } from './ws.ts';
 import { demoSimulator } from './simulator.ts';
 import { logger } from './cloudwatch.ts';
+import {
+  PredictionError,
+  getOpenOverState,
+  getUserPredictions,
+  submitPredictionAtomic,
+} from './predictions.ts';
 
 export const apiRouter = Router();
 
@@ -33,7 +39,7 @@ const loginSchema = z.object({
 
 const predictionSchema = z.object({
   innings: z.number().int().min(1).max(2),
-  over: z.number().int().min(1).max(config.maxOversPerInnings),
+  over: z.number().int().min(1),
   bucket: z.enum(['0-5', '6-10', '11+']),
 });
 
@@ -134,9 +140,9 @@ apiRouter.get('/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
          COALESCE(SUM(CASE WHEN status = 'scored' AND points > 0 THEN 1 ELSE 0 END), 0) AS correct_predictions,
          COALESCE(SUM(CASE WHEN status = 'scored' THEN points ELSE 0 END), 0) AS total_points
        FROM predictions
-       WHERE user_id = ?`
+       WHERE user_id = ? AND match_id = ?`
     )
-    .get(user.id) as Record<string, number>;
+    .get(user.id, config.demoMatchId) as Record<string, number>;
 
   const board = getLeaderboard(config.demoMatchId);
   const myRank = board.find((e) => e.user_id === user.id)?.rank ?? null;
@@ -201,56 +207,26 @@ apiRouter.get('/matches/:id/predictions', requireAuth, (req: AuthedRequest, res:
     return;
   }
 
+  const limitRaw = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 100;
   const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT id, cycle_number, innings, over_number, bucket, points, actual_runs, actual_bucket, status, created_at
-       FROM predictions
-       WHERE user_id = ? AND match_id = ?
-       ORDER BY cycle_number DESC, innings DESC, over_number DESC`
-    )
-    .all(req.user!.id, matchId) as Array<Record<string, unknown>>;
-
-  // Next open over in current innings:
-  // If any delivery has already been bowled in over N, over N is locked and N+1 is next open.
-  const currentOverInProgress = Math.floor(match.legal_balls / 6) + 1;
-  const anyBallInCurrentOver = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM balls
-       WHERE match_id = ? AND cycle_number = ? AND innings = ? AND over_number = ?`
-    )
-    .get(matchId, match.cycle_number, match.current_innings, currentOverInProgress) as {
-    cnt: number;
-  };
-
-  const nextOpenOver =
-    Number(anyBallInCurrentOver.cnt) > 0 ? currentOverInProgress + 1 : currentOverInProgress;
-
-  const ballsRemainingInCurrentOver =
-    match.status === 'live' ? 6 - (match.legal_balls % 6) : 0;
+  const predictions = getUserPredictions(req.user!.id, matchId, limitRaw);
+  const openState = getOpenOverState(db, match);
 
   res.json({
-    predictions: rows.map((r) => ({
-      ...r,
-      over: r.over_number,
-    })),
+    predictions,
     cycle_number: match.cycle_number,
-    current_innings: match.current_innings,
-    current_over: currentOverInProgress,
-    next_open_over: nextOpenOver <= config.maxOversPerInnings ? nextOpenOver : null,
-    balls_remaining_in_over: ballsRemainingInCurrentOver,
-    match_status: match.status,
+    current_innings: openState.current_innings,
+    current_over: openState.current_over,
+    next_open_over: openState.next_open_over,
+    balls_remaining_in_over: openState.balls_remaining_in_over,
+    match_status: openState.match_status,
   });
 });
 
 // Predictions: create prediction (POST /api/matches/:id/predictions)
+// Predictions are strictly immutable once locked (no PUT/PATCH/DELETE route).
 apiRouter.post('/matches/:id/predictions', requireAuth, (req: AuthedRequest, res: Response) => {
   const matchId = String(req.params.id);
-  const match = getMatchRow(matchId);
-  if (!match) {
-    res.status(404).json({ error: 'Match not found.' });
-    return;
-  }
 
   const parsed = predictionSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -258,86 +234,24 @@ apiRouter.post('/matches/:id/predictions', requireAuth, (req: AuthedRequest, res
     return;
   }
 
-  const { innings, over, bucket } = parsed.data;
-  if (match.status !== 'live') {
-    res.status(409).json({ error: 'Match is not currently accepting predictions.' });
-    return;
-  }
-
-  if (innings < match.current_innings) {
-    res.status(409).json({ error: `Innings ${innings} has already concluded.` });
-    return;
-  }
-
-  const db = getDb();
-  if (innings === match.current_innings) {
-    // Reject if the over has already started (either legal balls past start OR any delivery bowled in that over)
-    const startedByLegal = match.legal_balls > (over - 1) * 6;
-    const anyBallInOver = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM balls
-         WHERE match_id = ? AND cycle_number = ? AND innings = ? AND over_number = ?`
-      )
-      .get(matchId, match.cycle_number, innings, over) as { cnt: number };
-
-    if (startedByLegal || Number(anyBallInOver.cnt) > 0) {
-      res.status(409).json({
-        error: `Predictions for Innings ${innings}, Over ${over} are locked because the over has already begun.`,
-      });
-      return;
-    }
-  }
-
-  // Only the next open over of the current innings accepts predictions
-  const current = Math.floor(match.legal_balls / 6) + 1;
-  const begun = db
-    .prepare('SELECT COUNT(*) AS cnt FROM balls WHERE match_id = ? AND cycle_number = ? AND innings = ? AND over_number = ?')
-    .get(matchId, match.cycle_number, match.current_innings, current) as { cnt: number };
-  const nextOpen = Number(begun.cnt) > 0 ? current + 1 : current;
-  if (innings !== match.current_innings || over !== nextOpen) {
-    res.status(409).json({ error: `Predictions are open only for Innings ${match.current_innings}, Over ${nextOpen}.` });
-    return;
-  }
-
-  const id = crypto.randomUUID();
   try {
-    db.prepare(
-      `INSERT INTO predictions (id, user_id, match_id, cycle_number, innings, over_number, bucket, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`
-    ).run(id, req.user!.id, matchId, match.cycle_number, innings, over, bucket);
-  } catch (err: any) {
-    if (String(err?.message || '').includes('UNIQUE')) {
-      res.status(409).json({
-        error: `You have already locked a prediction for Innings ${innings}, Over ${over}.`,
-      });
+    const prediction = submitPredictionAtomic(req.user!.id, matchId, parsed.data);
+    logger.info('prediction_created', {
+      match_id: matchId,
+      user_id: req.user!.id,
+      cycle_number: prediction.cycle_number,
+      innings: prediction.innings,
+      over: prediction.over,
+      bucket: prediction.bucket,
+    });
+    res.status(201).json({ prediction });
+  } catch (err) {
+    if (err instanceof PredictionError) {
+      res.status(err.status).json({ error: err.message });
       return;
     }
     throw err;
   }
-
-  logger.info('prediction_created', {
-    match_id: matchId,
-    user_id: req.user!.id,
-    cycle_number: match.cycle_number,
-    innings,
-    over,
-    bucket,
-  });
-
-  res.status(201).json({
-    prediction: {
-      id,
-      user_id: req.user!.id,
-      match_id: matchId,
-      cycle_number: match.cycle_number,
-      innings,
-      over,
-      over_number: over,
-      bucket,
-      status: 'pending',
-      points: null,
-    },
-  });
 });
 
 // Leaderboard
@@ -347,7 +261,8 @@ apiRouter.get('/matches/:id/leaderboard', (req: Request, res: Response) => {
     res.status(404).json({ error: 'Match not found.' });
     return;
   }
-  res.json({ leaderboard: getLeaderboard(matchId) });
+  const limitRaw = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 100;
+  res.json({ leaderboard: getLeaderboard(matchId, limitRaw) });
 });
 
 // Chat messages history

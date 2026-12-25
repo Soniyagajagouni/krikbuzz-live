@@ -22,7 +22,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           <div>
             <h1 className="font-display text-3xl font-bold text-[#F8FAFC]">Live leaderboard</h1>
             <p className="mt-1 text-sm text-[#94A3B8]">
-              Updated automatically after every completed over.
+              Updated automatically after every completed over. Ties share rank (exact &amp; correct picks break ties).
             </p>
           </div>
           {myEntry && (
