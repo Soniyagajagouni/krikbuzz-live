@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { config } from './config.ts';
+import { logger } from './cloudwatch.ts';
 import {
   TEAM_A,
   TEAM_B,
@@ -32,6 +33,7 @@ export function getDb(): DatabaseSync {
   migrate(db);
   seedBootstrap(db);
   dbInstance = db;
+  logger.info('db_initialized', { database: path.basename(config.databasePath) });
   return db;
 }
 

@@ -16,6 +16,7 @@ import {
 } from './matchQueries.ts';
 import { getConnectedClientCount } from './ws.ts';
 import { demoSimulator } from './simulator.ts';
+import { logger } from './cloudwatch.ts';
 
 export const apiRouter = Router();
 
@@ -87,6 +88,7 @@ apiRouter.post('/auth/signup', (req: Request, res: Response) => {
 
   const user = { id, name: parsed.data.name, email, role: 'fan' as const };
   const token = signToken(user);
+  logger.info('auth_signup', { user_id: user.id, role: user.role });
   res.status(201).json({ token, user });
 });
 
@@ -107,12 +109,14 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
     | undefined;
 
   if (!row || !verifyPassword(parsed.data.password, row.password_hash)) {
+    logger.warn('auth_login_failed', { reason: 'invalid_credentials' });
     res.status(401).json({ error: 'Invalid email or password.' });
     return;
   }
 
   const user = { id: row.id, name: row.name, email: row.email, role: row.role };
   const token = signToken(user);
+  logger.info('auth_login_success', { user_id: user.id, role: user.role });
   res.json({ token, user });
 });
 
@@ -311,6 +315,15 @@ apiRouter.post('/matches/:id/predictions', requireAuth, (req: AuthedRequest, res
     throw err;
   }
 
+  logger.info('prediction_created', {
+    match_id: matchId,
+    user_id: req.user!.id,
+    cycle_number: match.cycle_number,
+    innings,
+    over,
+    bucket,
+  });
+
   res.status(201).json({
     prediction: {
       id,
@@ -380,6 +393,11 @@ apiRouter.post('/matches/:id/chat', requireAuth, async (req: AuthedRequest, res:
   const limit = pubsub.checkRateLimit(`chat:${req.user!.id}`, 5, 10000);
   if (!limit.allowed) {
     const retrySec = Math.ceil(limit.retryAfterMs / 1000);
+    logger.warn('chat_rate_limited', {
+      match_id: matchId,
+      user_id: req.user!.id,
+      retry_after_seconds: retrySec,
+    });
     res.setHeader('Retry-After', String(retrySec));
     res.status(429).json({
       error: `Rate limit reached: maximum 5 messages per 10 seconds. Please wait ${retrySec}s.`,
@@ -397,6 +415,13 @@ apiRouter.post('/matches/:id/chat', requireAuth, async (req: AuthedRequest, res:
       `INSERT INTO chat_messages (id, user_id, match_id, text, moderation_status, moderation_reason)
        VALUES (?, ?, ?, ?, 'blocked', ?)`
     ).run(crypto.randomUUID(), req.user!.id, matchId, parsed.data.text, moderation.reason);
+
+    logger.warn('chat_message_blocked', {
+      match_id: matchId,
+      user_id: req.user!.id,
+      reason: moderation.reason,
+      source: moderation.source,
+    });
 
     res.status(422).json({
       error: moderation.reason || 'Message blocked by moderation.',
@@ -447,6 +472,13 @@ apiRouter.post('/matches/:id/ask', async (req: Request, res: Response) => {
   const stats = queryGroundedMatchStats(matchId, parsed.data.question);
   const formatted = await formatGroundedMatchAnswer(parsed.data.question, stats);
 
+  logger.info('ask_match_query', {
+    match_id: matchId,
+    intent: stats.intent,
+    grounded: stats.available,
+    source: formatted.source,
+  });
+
   res.json({
     answer: formatted.answer,
     grounded: stats.available,
@@ -471,6 +503,11 @@ apiRouter.post('/matches/:id/simulate', requireAdmin, async (req: AuthedRequest,
   }
 
   const action = parsed.data?.action ?? 'step';
+  logger.info('admin_simulator_action', {
+    match_id: matchId,
+    admin_id: req.user!.id,
+    action,
+  });
   if (action === 'start') {
     demoSimulator.start();
     res.json({ status: demoSimulator.getStatus(), match: getMatchDetail(matchId) });

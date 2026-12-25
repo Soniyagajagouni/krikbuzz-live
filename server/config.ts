@@ -8,6 +8,17 @@ dotenv.config();
 // in local/preview environments when JWT_SECRET is not provided.
 const fallbackJwtSecret = crypto.randomBytes(32).toString('hex');
 
+export function normalizeOrigin(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (trimmed === '*') return '*';
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
 export const config = {
   port: Number(process.env.PORT || 3000),
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -24,10 +35,16 @@ export const config = {
   adminName: process.env.ADMIN_NAME?.trim() || 'Match Admin',
   simulatorIntervalMs: Math.max(1000, Number(process.env.SIMULATOR_INTERVAL_MS || 2500)),
   allowedOrigins: process.env.ALLOWED_ORIGINS
-    ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
+    ? process.env.ALLOWED_ORIGINS.split(',').map(normalizeOrigin).filter(Boolean)
     : [],
-  appUrl: process.env.APP_URL?.trim() || '',
+  appUrl: process.env.APP_URL ? normalizeOrigin(process.env.APP_URL) : '',
   demoMatchId: 'demo',
   maxOversPerInnings: Number(process.env.MAX_OVERS_PER_INNINGS || 20),
   maxWicketsPerInnings: 10,
+  aws: {
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID?.trim() || '',
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY?.trim() || '',
+    region: process.env.AWS_REGION?.trim() || '',
+    logGroup: process.env.AWS_LOG_GROUP?.trim() || '',
+  },
 };

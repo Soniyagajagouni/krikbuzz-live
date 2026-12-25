@@ -116,6 +116,67 @@ npm test
 npm run loadtest
 ```
 
+## AWS CloudWatch Logs Integration
+
+Structured JSON logs are buffered, sanitized for secrets, and shipped in batches to AWS CloudWatch Logs by `server/cloudwatch.ts` using `@aws-sdk/client-cloudwatch-logs`.
+
+### Environment Variables
+
+Set these server-side environment variables (never prefix with `VITE_`):
+
+- `AWS_ACCESS_KEY_ID` — IAM access key ID
+- `AWS_SECRET_ACCESS_KEY` — IAM secret access key
+- `AWS_REGION` — AWS region (e.g. `ap-south-1`, `us-east-1`)
+- `AWS_LOG_GROUP` — Target CloudWatch log group name (e.g. `/krikbuzz-live/prod`)
+
+If any variable is missing or credentials are invalid, the app logs a clear warning locally and continues running normally with console logging (WebSockets, SQLite, simulator, and APIs remain unaffected).
+
+### Logged Events
+
+- **Server lifecycle**: `server_started`, `server_shutdown_started`, `server_unhandled_error`, `server_fatal_startup_error`, `process_unhandled_rejection`, `process_uncaught_exception`, `db_initialized`
+- **API & security**: `api_error_response` (4xx/5xx status, method, path, duration — no request bodies or auth headers), `cors_origin_denied`, `auth_signup`, `auth_login_success`, `auth_login_failed`, `chat_rate_limited`, `chat_message_blocked`
+- **Match & realtime runtime**: `ws_connected`, `ws_replay_error`, `simulator_started`, `simulator_stopped`, `match_cycle_started`, `over_predictions_scored`, `innings_ended`, `prediction_created`, `ask_match_query`, `admin_simulator_action`, `simulator_step_error`, `commentary_generation_error`, `innings_summary_error`
+
+### Required IAM Permissions
+
+Attach a least-privilege policy to your dedicated IAM user/role:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:DescribeLogStreams"
+      ],
+      "Resource": "arn:aws:logs:<AWS_REGION>:<AWS_ACCOUNT_ID>:log-group:<AWS_LOG_GROUP>:*"
+    }
+  ]
+}
+```
+
+If `logs:CreateLogGroup` is omitted because you pre-created the log group, the logger logs a one-time warning and continues creating streams and sending events.
+
+## Deploying to Render
+
+1. Create a **Web Service** on Render pointing to this repository.
+2. **Runtime**: Node `22` (set `NODE_VERSION=22` if needed).
+3. **Build Command**: `npm install && npm run build`
+4. **Start Command**: `NODE_ENV=production npm start`
+5. **Environment Variables**:
+   - `NODE_ENV=production`
+   - `PORT=3000` (or let Render inject `PORT`; the server respects `process.env.PORT`)
+   - `APP_URL=https://<your-render-service>.onrender.com`
+   - `ALLOWED_ORIGINS=https://<your-render-service>.onrender.com`
+   - `JWT_SECRET=<strong-random-secret>`
+   - `GEMINI_API_KEY=<optional-gemini-key>`
+   - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_LOG_GROUP`
+   - Optional: `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`, `DATABASE_PATH` (use a Render Persistent Disk path like `/var/data/krikbuzz.db` if you want SQLite persistence across restarts).
+
 ## Scaling to 100,000 Concurrent Fans
 
 1. **Multi-node WebSocket fan-out**: Swap the `EventBusAdapter` in `server/pubsub.ts` to Redis Pub/Sub (`ioredis`) or Redis Streams behind an L7 load balancer supporting WebSockets (Cloud Run / NGINX / Envoy).

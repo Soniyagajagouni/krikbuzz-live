@@ -23,6 +23,7 @@ import {
   serializeBallForApi,
 } from './matchQueries.ts';
 import { generateBallCommentary, generateInningsHighlights } from './ai.ts';
+import { logger } from './cloudwatch.ts';
 
 class MatchSimulator {
   private readonly matchId: string;
@@ -80,11 +81,12 @@ class MatchSimulator {
       if (!this.paused) {
         pubsub.renewLock(`sim-lock:${this.matchId}`, this.ownerId, this.intervalMs * 4);
         this.stepOnce().catch((err) => {
-          console.error('[simulator] step error:', err);
+          logger.error('simulator_step_error', { match_id: this.matchId, error: err });
         });
       }
     }, this.intervalMs);
 
+    logger.info('simulator_started', { match_id: this.matchId, interval_ms: this.intervalMs });
     this.broadcastStatus();
     return true;
   }
@@ -117,6 +119,7 @@ class MatchSimulator {
     this.running = false;
     this.paused = false;
     pubsub.releaseLock(`sim-lock:${this.matchId}`, this.ownerId);
+    logger.info('simulator_stopped', { match_id: this.matchId });
     this.broadcastStatus();
   }
 
@@ -162,6 +165,7 @@ class MatchSimulator {
     });
 
     if (newMatch !== null) {
+      logger.info('match_cycle_started', { match_id: this.matchId, cycle_number: newMatch });
       pubsub.publish(`match:${this.matchId}`, {
         type: 'cycle_reset',
         cycle_number: newMatch,
@@ -554,11 +558,26 @@ class MatchSimulator {
       }
 
       if (completedOverNumber !== null && scoredCount > 0) {
+        logger.info('over_predictions_scored', {
+          match_id: this.matchId,
+          over: completedOverNumber,
+          scored_count: scoredCount,
+        });
         pubsub.publish(`match:${this.matchId}`, {
           type: 'prediction_scored',
           over: completedOverNumber,
           scored_count: scoredCount,
           leaderboard: getLeaderboard(this.matchId),
+        });
+      }
+
+      if (endedInnings !== null) {
+        logger.info('innings_ended', {
+          match_id: this.matchId,
+          innings: endedInnings,
+          score: inningsEndSnapshot?.score,
+          overs: inningsEndSnapshot?.overs,
+          match_completed: matchCompleted,
         });
       }
 
@@ -589,7 +608,11 @@ class MatchSimulator {
             });
           })
           .catch((err) => {
-            console.error('[simulator] async commentary error:', err);
+            logger.error('commentary_generation_error', {
+              match_id: this.matchId,
+              seq: captured.seq,
+              error: err,
+            });
           });
       }
 
@@ -646,7 +669,11 @@ class MatchSimulator {
             });
           })
           .catch((err) => {
-            console.error('[simulator] innings summary error:', err);
+            logger.error('innings_summary_error', {
+              match_id: this.matchId,
+              innings: snap.innings,
+              error: err,
+            });
           });
       }
 
