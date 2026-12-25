@@ -2,6 +2,9 @@ import type {
   AdminOverview,
   BallEvent,
   ChatMessage,
+  ClimateDatasetResponse,
+  ClimateObjectsResponse,
+  ClimateStatusResponse,
   LeaderboardEntry,
   MatchDetail,
   PredictionBucket,
@@ -171,4 +174,29 @@ export const api = {
       token,
       body: JSON.stringify({ action }),
     }),
+
+  getClimateStatus: (refresh = false) =>
+    request<ClimateStatusResponse>(`/api/climate/status${refresh ? '?refresh=1' : ''}`),
+
+  getClimateDataset: (refresh = false) =>
+    request<ClimateDatasetResponse>(`/api/climate/dataset${refresh ? '?refresh=1' : ''}`),
+
+  getClimateObjects: (params: {
+    limit?: number;
+    prefix?: string;
+    delimiter?: '/' | '';
+    continuationToken?: string | null;
+    refresh?: boolean;
+  } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params.prefix) qs.set('prefix', params.prefix);
+    if (params.delimiter) qs.set('delimiter', params.delimiter);
+    if (params.continuationToken) qs.set('continuationToken', params.continuationToken);
+    if (params.refresh) qs.set('refresh', '1');
+    const queryString = qs.toString();
+    return request<ClimateObjectsResponse>(
+      `/api/climate/objects${queryString ? `?${queryString}` : ''}`
+    );
+  },
 };

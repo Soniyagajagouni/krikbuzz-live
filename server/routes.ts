@@ -23,6 +23,7 @@ import {
   getUserPredictions,
   submitPredictionAtomic,
 } from './predictions.ts';
+import { ClimateError, climateService } from './climate.ts';
 
 export const apiRouter = Router();
 
@@ -519,4 +520,67 @@ apiRouter.get('/matches/:id/admin', requireAdmin, (req: AuthedRequest, res: Resp
       return { ...ev, event_data: data };
     }),
   });
+});
+
+// =============================================================================
+// Krikbuzz Climate Insights — Public Anonymous Amazon S3 (CSIRO CAFE60)
+// =============================================================================
+
+apiRouter.get('/climate/status', async (req: Request, res: Response) => {
+  try {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const status = await climateService.getStatus(refresh);
+    res.json(status);
+  } catch (err) {
+    logger.warn('climate_status_route_error', {
+      message: err instanceof Error ? err.message : 'unknown_error',
+    });
+    res.status(503).json({
+      connected: false,
+      status: 'unavailable',
+      list_objects_permitted: false,
+      anonymous_access: true,
+      credentials_required: false,
+      error: 'Unable to verify Amazon S3 connectivity right now.',
+    });
+  }
+});
+
+apiRouter.get('/climate/dataset', async (req: Request, res: Response) => {
+  try {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const dataset = await climateService.getDataset(refresh);
+    res.json(dataset);
+  } catch (err) {
+    logger.warn('climate_dataset_route_error', {
+      message: err instanceof Error ? err.message : 'unknown_error',
+    });
+    res.status(503).json({
+      error: 'Unable to load CAFE60 dataset metadata right now.',
+    });
+  }
+});
+
+apiRouter.get('/climate/objects', async (req: Request, res: Response) => {
+  try {
+    const data = await climateService.listObjects(req.query as Record<string, unknown>);
+    res.json(data);
+  } catch (err) {
+    if (err instanceof ClimateError) {
+      res.status(err.httpStatus).json({
+        error: err.message,
+        code: err.code,
+        s3_http_status: err.s3HttpStatus,
+        request_id: err.requestId,
+      });
+      return;
+    }
+    logger.warn('climate_objects_route_error', {
+      message: err instanceof Error ? err.message : 'unknown_error',
+    });
+    res.status(503).json({
+      error: 'Unable to retrieve objects from the public Amazon S3 bucket right now.',
+      code: 'unavailable',
+    });
+  }
 });

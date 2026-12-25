@@ -5,6 +5,7 @@ export type AppView =
   | 'leaderboard'
   | 'chat'
   | 'ask'
+  | 'climate'
   | 'profile'
   | 'admin';
 
@@ -198,4 +199,105 @@ export interface AdminOverview {
     event_data: Record<string, unknown>;
     created_at: string;
   }>;
+}
+
+export type ClimateConnectionStatus = 'connected' | 'access_denied' | 'timeout' | 'unavailable';
+
+export interface ClimateParsedMetadata {
+  variable: string;
+  domain: string;
+  frequency: string;
+  time_coverage_start: string;
+  time_coverage_end: string;
+}
+
+export interface ClimateObject {
+  key: string;
+  filename: string;
+  size: number;
+  last_modified: string | null;
+  etag: string | null;
+  storage_class: string | null;
+  format: string;
+  extension: string | null;
+  download_url: string;
+  parsed_metadata: ClimateParsedMetadata | null;
+}
+
+export interface ClimateStatusResponse {
+  connected: boolean;
+  status: ClimateConnectionStatus;
+  list_objects_permitted: boolean;
+  anonymous_access: boolean;
+  credentials_required: boolean;
+  bucket: string;
+  region: string;
+  s3_uri: string;
+  endpoint: string;
+  operation: string;
+  http_status: number | null;
+  request_id: string | null;
+  latency_ms: number;
+  top_level_prefixes: string[];
+  root_objects_count: number;
+  cached: boolean;
+  checked_at: string;
+  error: string | null;
+}
+
+export interface ClimateDatasetMetadata {
+  id: string;
+  name: string;
+  provider: string;
+  organization: string;
+  bucket: string;
+  region: string;
+  arn: string;
+  s3_uri: string;
+  endpoint: string;
+  cli_command: string;
+  official_dataset_url: string;
+  documentation_url: string;
+  published_coverage: string;
+  update_frequency: string;
+  license: string;
+  license_url: string;
+  access_mode: string;
+  credentials_required: boolean;
+  scientific_note: string;
+}
+
+export interface ClimateDatasetResponse {
+  dataset: ClimateDatasetMetadata;
+  top_level_prefixes: string[];
+  prefixes_retrieved_from_s3: boolean;
+  live_s3_status: ClimateConnectionStatus;
+  live_s3_checked_at: string;
+  live_s3_error: string | null;
+  live_s3_cached: boolean;
+  aws_operations_used: string[];
+  ownership_note: string;
+}
+
+export interface ClimateObjectsResponse {
+  bucket: string;
+  region: string;
+  endpoint: string;
+  s3_uri: string;
+  operation: string;
+  anonymous_access: boolean;
+  prefix: string;
+  delimiter: string | null;
+  limit: number;
+  key_count: number;
+  is_truncated: boolean;
+  next_continuation_token: string | null;
+  common_prefixes: string[];
+  objects: ClimateObject[];
+  cached: boolean;
+  fetched_at: string;
+  latency_ms: number;
+  http_status: number;
+  request_id: string | null;
+  scientific_note: string;
 }

@@ -71,6 +71,9 @@ All tables enforce foreign keys, indexes, and critical uniqueness constraints (`
 | `POST` | `/api/matches/:id/ask` | Public | Grounded Ask the Match Q&A returning `{answer, grounded, intent, source}` |
 | `POST` | `/api/matches/:id/simulate` | Admin JWT | Manual ball step or `start`/`pause`/`resume`/`reset_cycle` |
 | `GET` | `/api/matches/:id/admin` | Admin JWT | Simulator status, connected WS clients, counts, recent events |
+| `GET` | `/api/climate/status` | Public | Live anonymous Amazon S3 connectivity & `ListObjectsV2` check |
+| `GET` | `/api/climate/dataset` | Public | CSIRO CAFE60 dataset metadata, attribution & live top-level S3 prefixes |
+| `GET` | `/api/climate/objects` | Public | Paginated anonymous S3 object catalog (`limit`, `prefix`, `delimiter`, `continuationToken`, `refresh`) |
 
 ## WebSocket Race-Safe Replay Protocol
 
@@ -114,6 +117,9 @@ npm test
 
 # Run 50-client concurrent WebSocket load test
 npm run loadtest
+
+# Run live anonymous Amazon S3 connectivity test (CAFE60 bucket, no credentials required)
+npm run test:climate-live
 ```
 
 ## AWS CloudWatch Logs Integration
@@ -160,6 +166,35 @@ Attach a least-privilege policy to your dedicated IAM user/role:
 ```
 
 If `logs:CreateLogGroup` is omitted because you pre-created the log group, the logger logs a one-time warning and continues creating streams and sending events.
+
+## Amazon S3 Integration — Krikbuzz Climate Insights (CAFE60 Reanalysis)
+
+Krikbuzz Live includes **Krikbuzz Climate Insights**, which reads real object metadata directly from the publicly accessible **CAFE60 Reanalysis** dataset hosted by **CSIRO** on Amazon S3 Open Data—using anonymous HTTPS requests with **no AWS account, IAM user, or access keys required**.
+
+- **AWS Service & Operation**: Amazon S3 REST API `ListObjectsV2` (`GET https://cafe60-reanalysis-dataset-aws-open-data.s3.ap-southeast-2.amazonaws.com/?list-type=2...`)
+- **Bucket**: `cafe60-reanalysis-dataset-aws-open-data`
+- **Region**: `ap-southeast-2`
+- **Bucket ARN**: `arn:aws:s3:::cafe60-reanalysis-dataset-aws-open-data`
+- **S3 URI**: `s3://cafe60-reanalysis-dataset-aws-open-data/`
+- **Anonymous AWS CLI equivalent**: `aws s3 ls --no-sign-request s3://cafe60-reanalysis-dataset-aws-open-data/`
+- **Official Dataset**: <https://registry.opendata.aws/csiro-cafe60/>
+- **Documentation**: <https://data.csiro.au/dap/ws/v2/collections/49803/support/4029>
+- **Licence**: Creative Commons Attribution-ShareAlike 4.0 International (`CC BY-SA 4.0`)
+
+### How It Works
+
+1. The backend module `server/climate.ts` issues strictly anonymous `GET` requests to the pinned `cafe60-reanalysis-dataset-aws-open-data.s3.ap-southeast-2.amazonaws.com` endpoint (no arbitrary URL fetching / open proxy).
+2. Query parameters (`limit` 1–100, relative `prefix`, `delimiter="/"`, `continuationToken`) are validated server-side; invalid parameters return HTTP `400`.
+3. XML `ListBucketResult` responses are bounded to `2 MB`, parsed safely with request timeouts (`8s`), and cached in memory (`5 min` for object listings, `60s` for status checks, `10s` for failures) with explicit `?refresh=1` bypass.
+4. When filenames match CAFE60's convention (`<variable>.<domain>.<frequency>.CAFE60.<YYYYMMDD>-<YYYYMMDD>.nc`), coverage dates, variable, domain, and frequency are extracted from the key itself—never fabricated.
+5. The React view `src/components/ClimateInsightsView.tsx` displays live S3 status, verified dataset metadata, top-level S3 prefixes (`atmos_hybrid/`, `atmos_isobaric/`, `ice/`, `land/`, `ocean/`, `ocean_bgc/`, `ocean_force/`, `ocean_scalar/`), paginated object listings, loading/empty/error/retry states, and direct S3 links.
+
+### Attribution, Ownership & Limitations
+
+- **Ownership transparency**: Krikbuzz Live consumes a publicly accessible Amazon S3 Open Data bucket hosted and managed by CSIRO; this application does not own, administer, or write to the bucket.
+- **No binary downloads on the server**: CAFE60 consists of large scientific NetCDF (`.nc`) files (from ~1 MB to ~1.9+ GB per file). The backend only retrieves lightweight XML catalog metadata via `ListObjectsV2` and never downloads or parses multi-gigabyte NetCDF binaries into server memory.
+- **Historical climate data only**: CAFE60 is a historical climate reanalysis dataset (published coverage: 1960 to present; updated roughly six-monthly). It is **not** a live weather API and is never presented as current weather or match-day conditions at any cricket venue.
+- **No extra AWS services required**: Aside from the optional CloudWatch Logs integration documented above (which degrades gracefully when AWS keys are absent), this Climate Insights feature requires zero environment variables and zero AWS credentials.
 
 ## Deploying to Render
 

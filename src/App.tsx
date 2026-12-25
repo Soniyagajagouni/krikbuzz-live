@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  Cloud,
   MessageSquare,
   Sparkles,
   Target,
@@ -27,6 +28,7 @@ import { PredictionsView } from './components/PredictionsView';
 import { LeaderboardView } from './components/LeaderboardView';
 import { FanChatView } from './components/FanChatView';
 import { AskMatchView } from './components/AskMatchView';
+import { ClimateInsightsView } from './components/ClimateInsightsView';
 import { ProfileView } from './components/ProfileView';
 import { AdminView } from './components/AdminView';
 import { AuthModal } from './components/AuthModal';
@@ -44,6 +46,7 @@ const DESKTOP_NAV: Array<{ id: AppView; label: string }> = [
   { id: 'leaderboard', label: 'Leaderboard' },
   { id: 'chat', label: 'Fan Chat' },
   { id: 'ask', label: 'Ask Match' },
+  { id: 'climate', label: 'Climate' },
 ];
 
 const MOBILE_NAV: Array<{ id: AppView; label: string; icon: typeof Activity }> = [
@@ -52,6 +55,7 @@ const MOBILE_NAV: Array<{ id: AppView; label: string; icon: typeof Activity }> =
   { id: 'leaderboard', label: 'Ranks', icon: Trophy },
   { id: 'chat', label: 'Chat', icon: MessageSquare },
   { id: 'ask', label: 'Ask', icon: Sparkles },
+  { id: 'climate', label: 'Climate', icon: Cloud },
 ];
 
 export default function App() {
@@ -355,6 +359,8 @@ export default function App() {
 
         {view === 'ask' && <AskMatchView />}
 
+        {view === 'climate' && <ClimateInsightsView />}
+
         {view === 'profile' && user && token && (
           <ProfileView
             user={user}
@@ -405,7 +411,7 @@ export default function App() {
       {/* Mobile Fixed Bottom Tab Bar (Thumb-zone navigation, 56px + 56px top = 112px <= 15% of mobile height) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-5 border-t border-[#1F2E47] bg-[#070D19]/95 backdrop-blur-md md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-6 border-t border-[#1F2E47] bg-[#070D19]/95 backdrop-blur-md md:hidden"
       >
         {MOBILE_NAV.map((item) => {
           const Icon = item.icon;
